@@ -1,4 +1,4 @@
-# Cloudflare Containers run linux/amd64 images only.
+# Built by CI and by Render. linux/amd64 only (Cloudflare Containers require it).
 
 # --- Build: Microsoft Build of OpenJDK 17 + Maven (same toolchain as CI) ---
 FROM --platform=linux/amd64 mcr.microsoft.com/openjdk/jdk:17-ubuntu AS build
@@ -21,14 +21,24 @@ COPY pom.xml .
 RUN mvn -B -q dependency:go-offline
 COPY src ./src
 # The commit this image is built from, shown by the Deployed apps tile. Declared
-# here so changing it only rebuilds the layers below.
-ARG GIT_SHA=unknown
-RUN mvn -B -q package -DskipTests -Dgit.sha="${GIT_SHA}" && cp target/*.jar app.jar
+# here so changing it only rebuilds the layers below. GIT_SHA wins; Render has no
+# way to set it per commit, so its own RENDER_GIT_COMMIT is the fallback.
+ARG GIT_SHA
+ARG RENDER_GIT_COMMIT
+RUN sha="${GIT_SHA:-${RENDER_GIT_COMMIT:-unknown}}" \
+ && echo "Building with git.sha=${sha}" \
+ && mvn -B -q package -DskipTests -Dgit.sha="${sha}" \
+ && cp target/*.jar app.jar
 
 # --- Runtime: minimal Microsoft Build of OpenJDK 17 ---
 FROM --platform=linux/amd64 mcr.microsoft.com/openjdk/jdk:17-distroless
 
 COPY --from=build /app/app.jar /app/app.jar
+# Sized for a 512 MB, 0.1 CPU instance (Render free); see the README. Setting
+# JAVA_TOOL_OPTIONS on the host replaces this whole list, without a rebuild.
+# TieredStopAtLevel=1 (C1 compiler only) roughly halves startup time.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:+UseSerialGC -Xss512k -XX:ReservedCodeCacheSize=64m -XX:MaxMetaspaceSize=128m -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError"
 USER 1000:1000
+# The app listens on $PORT, or 8080 when it is unset.
 EXPOSE 8080
-ENTRYPOINT ["/usr/jdk/bin/java", "-XX:MaxRAMPercentage=75", "-Djava.io.tmpdir=/tmp", "-jar", "/app/app.jar"]
+ENTRYPOINT ["/usr/jdk/bin/java", "-Djava.io.tmpdir=/tmp", "-jar", "/app/app.jar"]
