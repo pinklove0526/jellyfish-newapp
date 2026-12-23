@@ -15,10 +15,10 @@ vanilla JavaScript and [w3.css](https://www.w3schools.com/w3css/).
 > diagnostics tiles, the mobile layout) has Playwright end-to-end tests in
 > [`e2e/`](e2e/README.md).
 
-> **Live site:** <https://pinklove0526.github.io/jellyfish-newapp/>, a static
-> snapshot on GitHub Pages with no running Spring backend. **Available after the
-> first successful deploy**; it has not run yet. See
-> [Production deployment](#production-deployment).
+> **Production** is the Spring Boot app on a Render free web service, deployed
+> from `staging`; see [Production (Render)](#production-render). The older
+> [static snapshot](https://pinklove0526.github.io/jellyfish-newapp/) on GitHub
+> Pages is still published until it is retired.
 
 ## Micro-frontend concept mapping
 
@@ -59,7 +59,7 @@ mvn spring-boot:run
 ```
 
 Then open <http://localhost:8080>. Run the build and tests with `mvn verify`.
-This is the full Spring app; the live site is only a static snapshot of it.
+This is the same app that runs in production.
 
 ## Branch flow
 
@@ -69,27 +69,27 @@ feature branch -> PR to `develop` -> PR from `develop` to `staging`
 |---|---|
 | feature branches | One change each, branched off `develop` and merged only through a PR to `develop`. |
 | `develop` | Where changes are integrated and tested. CI runs on every push and pull request. **Nothing deploys from `develop`.** |
-| `staging` | The production branch: whatever is on `staging` is what is published, and it is the source of truth for the live site. It only receives changes through a PR from `develop`, and **a merge to `staging` publishes the GitHub Pages snapshot** (see [Production deployment](#production-deployment)). It also triggers the optional Cloudflare deployment, which is dormant. |
+| `staging` | The production branch and the source of truth for the live site. It only receives changes through a PR from `develop`, and **a merge to `staging` deploys to Render** (see [Production (Render)](#production-render)). It also publishes the [GitHub Pages snapshot](#github-pages-snapshot-being-retired). The optional Cloudflare deployment is dormant. |
 
 > **Naming quirk:** the branch is called `staging`, but this is not a
 > pre-production stage and there is no separate production. The site that
-> `staging` produces *is* production. The Pages deployment uses the GitHub
-> Environment `github-pages`. The other names that carry the word (the GitHub
+> `staging` produces *is* production. The Render deployment uses the GitHub
+> Environment `render`, the Pages one `github-pages`. The other names that carry the word (the GitHub
 > Environment `staging`, the `deploy-staging` concurrency group,
 > `wrangler.staging.jsonc`, the `STAGING_URL` variable) belong to the dormant
 > Cloudflare deployment.
 
 To release a change:
 
-1. Open a PR from a feature branch to `develop`. CI runs (`pages-deploy` and
-   `deploy` are skipped on pull requests). Merge when it is green.
+1. Open a PR from a feature branch to `develop`. CI runs (`render-deploy`,
+   `pages-deploy` and `deploy` are skipped on pull requests). Merge when it is
+   green.
 2. Open a PR from `develop` to `staging`. CI runs again on that PR. Merge when it
    is green.
 3. The merge is a push to `staging`. The pipeline runs on the resulting commit
-   and, when every required job passes, `pages-deploy` publishes that commit's
-   snapshot to GitHub Pages and smoke-tests it (see
-   [Production deployment](#production-deployment)). The published SHA is the SHA
-   of the commit on `staging`. The Cloudflare `deploy` job also looks at this
+   and, when the jobs it needs pass, `render-deploy` has Render deploy that
+   commit and smoke-tests it, and `pages-deploy` publishes its snapshot to
+   GitHub Pages. The deployed SHA is the SHA of the commit on `staging`. The Cloudflare `deploy` job also looks at this
    push, but it is skipped unless `DEPLOY_ENABLED` is `true`.
 
 `staging` is meant to be protected so that it can only change through such a PR;
@@ -100,11 +100,12 @@ pushed to it directly.
 
 - **Container:** the `Dockerfile` builds the jar with Microsoft Build of
   OpenJDK 17 and Maven, and runs it on the OpenJDK 17 distroless image as a
-  non-root user, listening on port 8080. CI builds and smoke-tests it; it is not
-  published anywhere today.
-- **GitHub Pages (production):** CI turns the built jar into a static snapshot
+  non-root user, listening on `$PORT` (8080 when unset). CI builds and
+  smoke-tests it; Render builds its own copy from the same file.
+- **Render (production):** see [Production (Render)](#production-render).
+- **GitHub Pages (being retired):** CI turns the built jar into a static snapshot
   (`.github/scripts/build-pages.sh`) and publishes it from the `staging` branch.
-  See [Production deployment](#production-deployment).
+  See [GitHub Pages snapshot](#github-pages-snapshot-being-retired).
 - **Cloudflare Containers (optional, dormant):** `worker/index.ts` and
   `wrangler.jsonc` define a Worker that starts the container on Cloudflare
   Containers (`standard-1` instance, no outbound internet) and proxies every
@@ -113,21 +114,21 @@ pushed to it directly.
   [Cloudflare Containers](#cloudflare-containers-optional-dormant).
 - **Build info:** `/api/manifest` includes the app version, build time and the
   git SHA the build was made from. Pass the SHA with `-Dgit.sha=<sha>` for Maven
-  or `--build-arg GIT_SHA=<sha>` for `docker build`; CI does both, and the
-  dormant Cloudflare deploy passes it through Wrangler's `build_vars`. Without
-  one it shows `unknown`, which is what a manual `npm run deploy` gives. The
+  or `--build-arg GIT_SHA=<sha>` for `docker build`; without `GIT_SHA`, the
+  image build uses `RENDER_GIT_COMMIT`. The dormant Cloudflare deploy passes
+  `GIT_SHA` through Wrangler's `build_vars`. With neither it shows `unknown`, which is what a manual `npm run deploy` gives. The
   Pages snapshot saves this manifest as `manifest.json`, and its build fails if
   the SHA is missing.
-- **CI** (`.github/workflows/ci.yml`) has nine jobs:
+- **CI** (`.github/workflows/ci.yml`) has ten jobs:
   - `build`: `mvn verify` inside the OpenJDK 17 image.
-  - `container-image`: builds the image and smoke-tests it at `standard-1`
-    limits.
+  - `container-image`: builds the image and smoke-tests it at Render free
+    limits (512 MB, 0.1 CPU).
   - `sbom`: [BomLens](https://github.com/sktelecom/bomlens) generates an SBOM,
     notice, and security and license reports (uploaded as the `sbom`
     artifact). Vulnerabilities are report-only; a known malicious package
     fails the job.
   - `worker`: type-checks the Worker, runs a dry-run deploy and self-tests the
-    post-deploy smoke test script.
+    post-deploy smoke test and Render trigger scripts.
   - `e2e`: runs the Playwright tests in [`e2e/`](e2e/README.md) (Chromium only)
     against the jar built by `build`. On failure the HTML report, traces and
     screenshots are uploaded as the `e2e-report` artifact.
@@ -136,28 +137,131 @@ pushed to it directly.
     shows up before the merge.
   - `pages-e2e`: runs the same Playwright specs (`E2E_MODE=static`) against that
     artifact, served by a plain file server under `/jellyfish-newapp/`.
-  - `pages-deploy`: runs only on a push to `staging`, after the seven jobs above
-    passed on that same commit. It publishes the Pages artifact, then
+  - `render-deploy`: runs only on a push to `staging`, after `build`,
+    `container-image`, `sbom`, `worker` and `e2e` passed on that same commit. It
+    does not depend on the Pages jobs.
+  - `pages-deploy`: runs only on a push to `staging`, after `build`, `container-image`,
+    `sbom`, `worker`, `e2e`, `pages-build` and `pages-e2e` passed on that same
+    commit. It publishes the Pages artifact, then
     smoke-tests the published `manifest.json`.
   - `deploy`: the Cloudflare deployment. It runs only on a push to `staging`,
     after the first five jobs passed, and only when `DEPLOY_ENABLED` is `true`.
     Unset, it is skipped. It does not gate `pages-deploy` and vice versa.
 
-## Production deployment
+## Production (Render)
 
-Production is the **GitHub Pages static snapshot** of the `staging` branch.
-Cloudflare Containers remain an optional path that is dormant (see
-[below](#cloudflare-containers-optional-dormant)).
+Production is the real Spring MVC app, built from the `Dockerfile` by a
+[Render](https://render.com) **free** web service and deployed from `staging`.
 
-> **Live site:** <https://pinklove0526.github.io/jellyfish-newapp/>
-> **Available after the first successful deploy.** `pages-deploy` has not run
-> yet, so this link is expected to fail until it has, and until the
-> [one-time settings](#repository-settings-checklist-owner) are applied.
+- **It sleeps when idle.** A free service spins down after 15 minutes without
+  inbound traffic. The next request wakes it, which Render puts at about one
+  minute; browsers see a loading page meanwhile
+  ([Render: free](https://render.com/docs/free)). Whether that minute includes
+  Spring Boot's start (30 to 60 s at 0.1 CPU in local tests) is unconfirmed.
+- **Limits** ([Render: free](https://render.com/docs/free),
+  [build pipeline](https://render.com/docs/build-pipeline)): 512 MB RAM and
+  0.1 CPU; 750 instance hours per workspace per month, after which free services
+  are suspended until the next month; no persistent disk; Render may restart it
+  at any time; on a Hobby workspace, 500 build minutes per month. Render says not
+  to use free instances for production applications.
 
-**GitHub Pages serves a snapshot, so the live site has no running Spring
-backend.** The full Spring Boot app runs locally (`mvn spring-boot:run`) and
-under test (`mvn verify` and the `e2e` job). The live site is what that app
-served at build time, saved as files. See
+### How a deploy happens
+
+`render-deploy` calls the service's
+[deploy hook](https://render.com/docs/deploy-hooks) with `ref=<commit SHA>`, so
+Render builds the commit CI tested, not whatever is newest. It then polls
+`/api/manifest` for up to 15 minutes until it answers HTTP 200 with
+`build.gitSha` equal to that commit. The log names which of the two checks is
+failing. Render keeps serving the previous version until the new one passes its
+health check.
+
+The SHA reaches the image because Render passes a service's environment
+variables to Docker builds as build arguments, and sets `RENDER_GIT_COMMIT`
+([Docker](https://render.com/docs/docker),
+[default variables](https://render.com/docs/environment-variables)).
+**Unconfirmed:** that this default variable is also passed as a build argument,
+and that with `ref` it holds the requested commit. If not, the smoke test fails
+on `build.gitSha`.
+
+### One-time setup (you do this)
+
+In Render:
+
+1. New **Web Service** from this repository, language **Docker**, branch
+   `staging`, compute plan **Free**.
+2. **Auto-Deploy: Off.** Otherwise Render deploys on push without waiting for CI.
+   Do not use "After CI Checks Pass": it waits for every check on the commit,
+   which includes `render-deploy` itself.
+3. **Health check path:** `/api/manifest`.
+4. Environment variable `PORT=10000`. 10000 is Render's documented default;
+   whether Render sets `PORT` itself is unconfirmed.
+5. Copy the **deploy hook URL** (service Settings). Treat it as a password.
+
+In GitHub (Settings -> Environments), create an environment named `render`,
+restrict its deployment branches to `staging`, and add:
+
+- **secret** `RENDER_DEPLOY_HOOK_URL`: the deploy hook URL.
+- **variable** `RENDER_SERVICE_URL`: the service's public `https://` URL. (A
+  repository variable works too.)
+
+`render-deploy` is skipped on pull requests, so do not add it to the required
+status checks.
+
+### Memory settings
+
+The image sets `JAVA_TOOL_OPTIONS`; a variable of the same name in Render
+replaces all of it.
+
+| Flag | Why |
+|---|---|
+| `-XX:MaxRAMPercentage=50` | 256 MB heap of 512 MB; the rest is for metaspace, code and thread stacks |
+| `-XX:+UseSerialGC` | smallest collector; the host's CPU count does not change the choice |
+| `-Xss512k` | halves the stack reserved per thread |
+| `-XX:ReservedCodeCacheSize=64m`, `-XX:MaxMetaspaceSize=128m` | caps on non-heap memory |
+| `-XX:TieredStopAtLevel=1` | C1 compiler only: faster start, lower peak throughput |
+| `-XX:+ExitOnOutOfMemoryError` | exit, so that Render restarts it |
+
+Measured locally with Docker, `--memory 512m --cpus 0.1`, no swap: about 30 s
+to start (about 55 s without the C1 flag) and about 165 MB peak during 3000
+requests. Render's hardware will differ.
+
+### First deploy troubleshooting
+
+In the order to check. No real Render deploy has been run yet, so how these
+failures look on Render is unconfirmed.
+
+1. **`render-deploy` is skipped.** It runs only for a push to `staging` whose
+   five `needs` jobs passed.
+2. **"Check the Render settings" fails.** The secret or variable above is missing.
+3. **"Trigger the Render deploy" fails.** 401 or 404: copy the hook URL again.
+   409: the service is suspended (for example, out of free hours). "No response":
+   check Render's Events page before re-running.
+4. **Smoke test: `check 'HTTP 200' failed`.** Open the deploy in Render:
+   - build failed: read the build log; check remaining build minutes;
+   - no open port or health check failing: check `PORT` and the health check
+     path (Render cancels a deploy that is not healthy within 15 minutes);
+   - out of memory: see the memory settings above;
+   - still building: the build outran the 15 minutes. Wait for Render, then
+     re-run the job.
+5. **Smoke test: `check 'build.gitSha' failed`.**
+   - `unknown`: `RENDER_GIT_COMMIT` did not reach the build (see above).
+     Workarounds: build the image in Actions with `GIT_SHA`, push it to GHCR and
+     switch Render to an image-backed service.
+   - an older SHA: the new deploy has not gone live. It is still building, or it
+     failed and Render kept the old version.
+
+Re-running `render-deploy` deploys **that run's** commit again, so re-running an
+old run rolls production back. If the commit is already live, the smoke test
+passes at once and says nothing about the new build.
+
+## GitHub Pages snapshot (being retired)
+
+Before Render, production was a static snapshot of the `staging` branch on
+GitHub Pages, at <https://pinklove0526.github.io/jellyfish-newapp/>. It is still
+published, but it is no longer production.
+
+**The snapshot has no running Spring backend.** It is what the app served at
+build time, saved as files. See
 [What the static snapshot cannot show](#what-the-static-snapshot-cannot-show).
 
 The badge at the top of this file ("Pages deploy") is the CI workflow's badge
@@ -387,14 +491,12 @@ request failed; Wrangler's own log file, which has the detail, is not uploaded.
 
 ## Roadmap
 
-Production is the GitHub Pages snapshot (see
-[Production deployment](#production-deployment)); the Cloudflare path is dormant.
+Production is Render (see [Production (Render)](#production-render)); the
+Cloudflare path is dormant.
 These are options that were considered for later. None of them is a commitment.
 
 - **A static build on Workers:** serve the static snapshot from Cloudflare
   Workers instead of, or as well as, GitHub Pages; it does not need a container.
-- **A free container host:** run the existing Docker image on a host with a free
-  tier.
 - **Publishing the image to GHCR:** have CI publish the container image to the
   GitHub Container Registry, so it can be pulled and run anywhere.
 

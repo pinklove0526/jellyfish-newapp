@@ -2,6 +2,10 @@ spring:
   application:
     name: jellyfish-newapp
 
+server:
+  # Hosts such as Render name the port to bind in PORT; 8080 everywhere else.
+  port: ${PORT:8080}
+
 # Manifest served at /api/manifest. The shell loads every enabled tile as an
 # ES module from module-url. Order here is display order within a group.
 mfe:

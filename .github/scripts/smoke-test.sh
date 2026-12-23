@@ -45,11 +45,11 @@ while :; do
       echo "OK: $url answered 200 with build.gitSha $sha after $attempt attempt(s), $(( $(date +%s) - start ))s"
       exit 0
     fi
-    reason="HTTP 200 but build.gitSha is '${sha:-<missing>}', expected '$EXPECTED_SHA'"
+    reason="check 'build.gitSha' failed: HTTP 200 but build.gitSha is '${sha:-<missing>}', expected '$EXPECTED_SHA'"
   elif [ "$code" = "000" ]; then
-    reason="no HTTP response (connection failed or timed out)"
+    reason="check 'HTTP 200' failed: no HTTP response (connection failed or timed out)"
   else
-    reason="HTTP $code"
+    reason="check 'HTTP 200' failed: HTTP $code"
   fi
 
   elapsed=$(( $(date +%s) - start ))
