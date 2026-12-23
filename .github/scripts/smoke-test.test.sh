@@ -38,7 +38,7 @@ run() { # name expected_exit expected_text steps [env...]
   local name="$1" want="$2" text="$3" steps="$4"; shift 4
   local port=$((20000 + RANDOM % 20000))
   if [ "$steps" != "NOSERVER" ]; then
-    python3 "$work/stub.py" "$port" "$steps" "${STUB_PATH:-/api/manifest}" & server_pid=$!
+    python3 "$work/stub.py" "$port" "$steps" /api/manifest & server_pid=$!
     for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
   fi
   out="$(env BASE_URL="http://127.0.0.1:$port" EXPECTED_SHA="$sha" SMOKE_DEADLINE_SECONDS=4 \
@@ -55,8 +55,6 @@ run "stale SHA that never changes fails"                   1 "expected '$sha'"  
 run "persistent 503 fails"                                 1 "HTTP 503"                  "503:-"
 run "200 without build info fails"                         1 "build.gitSha is '<missing>'" "200:-"
 run "nothing listening fails"                              1 "no HTTP response"          "NOSERVER"
-STUB_PATH=/manifest.json run "Pages: custom manifest path (SMOKE_MANIFEST_PATH)"  0 "/manifest.json answered 200" "404:-,200:$sha" SMOKE_MANIFEST_PATH=/manifest.json
-STUB_PATH=/manifest.json run "Pages: default path is not served there, so it fails" 1 "HTTP 404" "200:$sha"
 run "an HTML loading page is retried until the manifest"    0 "after 2 attempt(s)"        "200:html,200:$sha"
 run "a failed status check is named"                       1 "check 'HTTP 200' failed"   "502:-"
 run "a failed SHA check is named"                          1 "check 'build.gitSha' failed" "200:$old"
