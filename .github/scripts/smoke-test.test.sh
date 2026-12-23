@@ -22,6 +22,8 @@ class H(http.server.BaseHTTPRequestHandler):
         status, sha = steps[min(state["i"], len(steps) - 1)]
         state["i"] += 1
         body = json.dumps({"tiles": [], **({"build": {"gitSha": sha}} if sha != "-" else {})}).encode()
+        if sha == "html":  # a host's "waking up" page instead of the manifest
+            body = b"<!doctype html><title>Loading</title>"
         self.send_response(int(status)); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
@@ -52,6 +54,9 @@ run "200 without build info fails"                         1 "build.gitSha is '<
 run "nothing listening fails"                              1 "no HTTP response"          "NOSERVER"
 STUB_PATH=/manifest.json run "Pages: custom manifest path (SMOKE_MANIFEST_PATH)"  0 "/manifest.json answered 200" "404:-,200:$sha" SMOKE_MANIFEST_PATH=/manifest.json
 STUB_PATH=/manifest.json run "Pages: default path is not served there, so it fails" 1 "HTTP 404" "200:$sha"
+run "an HTML loading page is retried until the manifest"    0 "after 2 attempt(s)"        "200:html,200:$sha"
+run "a failed status check is named"                       1 "check 'HTTP 200' failed"   "502:-"
+run "a failed SHA check is named"                          1 "check 'build.gitSha' failed" "200:$old"
 run "non-https URL is refused"                             2 "must be an https:// URL"   "200:$sha" BASE_URL=http://example.com
 
 [ "$failures" = 0 ] && echo "all smoke-test self-tests passed" || { echo "$failures self-test(s) failed"; exit 1; }

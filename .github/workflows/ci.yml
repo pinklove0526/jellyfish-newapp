@@ -60,23 +60,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Built the way Render builds it: the SHA arrives as RENDER_GIT_COMMIT.
       - name: Build image
-        run: docker build --build-arg GIT_SHA=${{ github.sha }} -t jellyfish-newapp .
+        run: docker build --build-arg RENDER_GIT_COMMIT=${{ github.sha }} -t jellyfish-newapp .
 
-      # Run with the limits of a Cloudflare "standard-1" instance (4 GiB, 1/2 vCPU).
+      # Run with the limits of a Render free instance (512 MB, 0.1 CPU, no swap)
+      # and on a port taken from PORT, as Render does.
       - name: Start container and wait for the app
         run: |
-          docker run -d --name app -p 8080:8080 --memory 4g --cpus 0.5 jellyfish-newapp
+          docker run -d --name app -p 8080:10000 -e PORT=10000 \
+            --memory 512m --memory-swap 512m --cpus 0.1 jellyfish-newapp
           start=$(date +%s)
           until curl -fsS -o /dev/null http://localhost:8080/; do
-            if [ $(( $(date +%s) - start )) -ge 120 ]; then
+            if [ $(( $(date +%s) - start )) -ge 180 ]; then
               docker logs app
-              echo "::error::App did not answer on port 8080 within 120s"
+              echo "::error::App did not answer on port 10000 within 180s"
               exit 1
             fi
             sleep 1
           done
-          echo "::notice title=Container startup::Answered on port 8080 after $(( $(date +%s) - start ))s at 4 GiB / 0.5 vCPU"
+          echo "::notice title=Container startup::Answered on port 10000 after $(( $(date +%s) - start ))s at 512 MB / 0.1 CPU"
 
       - name: Check page and static files
         run: |
@@ -88,10 +91,11 @@ jobs:
           manifest=$(curl -fsS http://localhost:8080/api/manifest)
           echo "$manifest" | grep -q '"id":"clock"'
           echo "$manifest" | grep -q "\"gitSha\":\"${GITHUB_SHA}\""
-          ver=$(docker exec app /usr/jdk/bin/java -version 2>&1 | sed -n 2p || true)
+          ver=$(docker exec app /usr/jdk/bin/java -version 2>&1 | grep -m1 'Runtime Environment' || true)
           user=$(docker inspect -f '{{.Config.User}}' jellyfish-newapp)
           size=$(docker image inspect -f '{{.Size}}' jellyfish-newapp | awk '{printf "%.0fMB", $1/1000000}')
           echo "::notice title=Container image::$ver | user $user | $size"
+          test "$(docker inspect -f '{{.State.OOMKilled}}' app)" = false
 
       - name: Container logs
         if: always()
@@ -158,6 +162,9 @@ jobs:
       # The post-deploy smoke test gates the production deploy, so test the gate.
       - name: Self-test the post-deploy smoke test
         run: .github/scripts/smoke-test.test.sh
+
+      - name: Self-test the Render deploy trigger
+        run: .github/scripts/render-deploy.test.sh
 
   # Drives the jar built by the build job in a real browser (Playwright,
   # Chromium only): every tile, the failure paths, the diagnostics tiles and the
@@ -238,6 +245,69 @@ jobs:
             e2e/test-results
             app.log
           if-no-files-found: warn
+
+  # Production: asks Render to build and deploy exactly the commit that was just
+  # tested, then waits until the public site reports it (see the README). Only on a
+  # push to the staging branch. The Render service must have Auto-Deploy off, or
+  # it would deploy without waiting for these checks.
+  render-deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    needs: [build, container-image, sbom, worker, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: render
+      url: ${{ vars.RENDER_SERVICE_URL }}
+    # One deploy at a time. A job that has started is never cancelled.
+    concurrency:
+      group: render-deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the Render settings are configured
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          RENDER_SERVICE_URL: ${{ vars.RENDER_SERVICE_URL }}
+        run: |
+          missing=0
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::error::The secret RENDER_DEPLOY_HOOK_URL is not set. Add it to the 'render' environment; see the README."
+            missing=1
+          fi
+          case "$RENDER_SERVICE_URL" in
+            https://*) ;;
+            *) echo "::error::The variable RENDER_SERVICE_URL must be the service's https:// URL; see the README."; missing=1 ;;
+          esac
+          exit "$missing"
+
+      # The hook URL is a credential: the script never prints it.
+      - name: Trigger the Render deploy
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          DEPLOY_SHA: ${{ github.sha }}
+        run: .github/scripts/render-deploy.sh
+
+      # Covers the Render build and a free instance's cold start. Until the new
+      # instance is healthy, Render keeps serving the previous commit.
+      - name: Smoke test the deployment
+        env:
+          BASE_URL: ${{ vars.RENDER_SERVICE_URL }}
+          EXPECTED_SHA: ${{ github.sha }}
+          SMOKE_DEADLINE_SECONDS: 900
+        run: .github/scripts/smoke-test.sh
+
+      - name: Summary
+        env:
+          URL: ${{ vars.RENDER_SERVICE_URL }}
+        run: |
+          {
+            echo "### Production deployed to Render (branch staging)"
+            echo "- URL: $URL"
+            echo "- Commit: $GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # Deploys production to Cloudflare (see the README). The branch and the GitHub
   # Environment are both named "staging", but this is the production deployment.
