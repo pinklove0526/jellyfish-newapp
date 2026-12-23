@@ -17,7 +17,10 @@ steps = [s.split(":", 1) for s in sys.argv[2].split(",")]
 state = {"i": 0}
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != sys.argv[3]:  # readiness probes must not use up scripted answers
+        # The raw request line: self.path has leading slashes collapsed, which would
+        # hide a "//api/manifest" that the real app answers with 404.
+        # Any other path is a 404, so readiness probes use up no scripted answer.
+        if self.requestline.split()[1] != sys.argv[3]:
             self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
         status, sha = steps[min(state["i"], len(steps) - 1)]
         state["i"] += 1

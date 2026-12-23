@@ -25,7 +25,7 @@ case "$base" in
   *) echo "::error::BASE_URL must be an https:// URL, got: $base"; exit 2 ;;
 esac
 
-manifest_path="/${SMOKE_MANIFEST_PATH:-/api/manifest}"
+manifest_path="${SMOKE_MANIFEST_PATH:-/api/manifest}"
 manifest_path="/${manifest_path#/}"
 url="$base$manifest_path"
 body="$(mktemp)"
