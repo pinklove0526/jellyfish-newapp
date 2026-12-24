@@ -162,13 +162,20 @@ To try another tile version: `MFE_VERSIONOVERRIDES_WEATHER=v2 mvn spring-boot:ru
 
 ## Branch flow
 
-feature branch -> PR to `develop` -> PR from `develop` to `staging`
+```text
+master -> feature branch -> PR to develop (test on the dev site)
+              |
+              +-----------> PR to staging, squash merge (production release)
+                                 |
+                                 +-> fast-forward master -> merge master into develop
+```
 
 | Branch | What it is for |
 |---|---|
-| feature branches | One change each, branched off `develop` and merged only through a PR to `develop`. |
-| `develop` | Where changes are integrated and tested. CI runs on every push and pull request, and **a merge to `develop` deploys the dev site**, once it is [set up](#one-time-setup-you-do-this). |
-| `staging` | The production branch and the source of truth for the live site. It only receives changes through a PR from `develop`, and **a merge to `staging` deploys production** (see [Deployment (Render)](#deployment-render)). |
+| feature branches | One change each, cut from the latest `master`. Kept until the change is released. |
+| `develop` | Testing only. **A merge to `develop` deploys the dev site.** It is never merged into `staging`, `master` or a feature branch. |
+| `staging` | The production branch. It receives one squashed commit per release, from a feature branch, and **a merge to `staging` deploys production** (see [Deployment (Render)](#deployment-render)). |
+| `master` | The default branch and the base for new work: the last released `staging` commit. Nothing deploys from it. |
 
 > **Naming quirk:** the branch is called `staging`, but this is not a
 > pre-production stage. The site that `staging` produces *is* production
@@ -177,19 +184,32 @@ feature branch -> PR to `develop` -> PR from `develop` to `staging`
 
 To release a change:
 
-1. Open a PR from a feature branch to `develop`. CI runs (`render-deploy` is
-   skipped on pull requests). Merge when it is green; the dev site then gets
-   that commit.
-2. Open a PR from `develop` to `staging`. CI runs again on that PR. Merge when it
-   is green.
-3. The merge is a push to `staging`. The pipeline runs on the resulting commit
-   and, when the jobs it needs pass, `render-deploy` has Render deploy that
-   commit and smoke-tests it. The deployed SHA is the SHA of the commit on
-   `staging`.
+1. Cut a feature branch from the latest `master`.
+2. Open a PR from it to `develop`. When CI is green, merge it with a merge
+   commit, then test the change on the dev site. Make fixes on the feature
+   branch and open another PR to `develop`.
+3. Open a PR from the **same feature branch** to `staging`. When CI is green,
+   **squash merge** it. That push runs the pipeline again on the new commit and
+   deploys it to production.
+4. The owner fast-forwards `master` to `staging`, once `render-deploy` has passed:
 
-`staging` is meant to be protected so that it can only change through such a PR;
-see [Branch protection](#branch-protection-owner). Nothing is
-pushed to it directly.
+   ```bash
+   git fetch origin
+   git push origin origin/staging:master
+   ```
+
+   Do not use a pull request for this: GitHub would add a merge commit that
+   `staging` does not have, and the next fast-forward would be rejected.
+5. The owner merges `master` into `develop` with a merge commit. This deploys the
+   dev site again.
+
+The owner opens and merges the PRs to `staging`, and does steps 4 and 5.
+
+**If the PR to `develop` has conflicts,** do not use GitHub's "Update branch" or
+"Resolve conflicts" there: both merge `develop` into the feature branch, and the
+next release would then carry untested or unreleased work to production. Instead,
+cut a temporary branch from `develop`, merge the feature branch into it, resolve
+the conflicts there and open the PR to `develop` from that branch.
 
 ## Build and deploy
 
@@ -220,6 +240,9 @@ pushed to it directly.
   - `render-deploy`: deploys to it, after the six jobs above passed on that same
     commit. Both are skipped on pull requests.
 
+  Pull requests to `develop`, `staging` and `master` run the first five. Pushes to
+  `develop` and `staging` run all seven. A push to `master` runs nothing.
+
 ## Deployment (Render)
 
 Two [Render](https://render.com) **free** web services run the real Spring MVC
@@ -247,7 +270,8 @@ app, built from the `Dockerfile`:
   sleeps, not two. If the hours run out, Render suspends **both**, production
   included. If the build minutes run out and there is no payment method (or the
   spend limit is reached), neither can deploy until the next month. Every merge to
-  `develop` now uses build minutes, so do not keep the dev site awake with a
+  `develop` or `staging` uses build minutes, and one release has at least three
+  of them (steps 2, 3 and 5 of the [branch flow](#branch-flow)), so do not keep the dev site awake with a
   pinger.
 
 ### How a deploy happens
@@ -318,12 +342,20 @@ with a warning and the dev site is skipped.
 
 ### Branch protection (owner)
 
-On `staging` (a ruleset or a branch protection rule): require a pull request,
-block force pushes and deletion, and require these status checks: `build`,
-`container-image`, `sbom`, `scripts`, `e2e`. Do not require `render-target` or
-`render-deploy`: they are skipped on pull requests. A required check that no job reports, such as the
-former `worker`, `pages-build` or `pages-e2e`, leaves a pull request waiting
-forever.
+| Branch | Rules |
+|---|---|
+| `staging` | Require a pull request, squash merge only, and the status checks below; block force pushes and deletion |
+| `develop` | Require a pull request, merge commit only, and the status checks below; block force pushes and deletion |
+| `master` | Block force pushes and deletion. Do not require a pull request, which would also block the fast-forward |
+
+The status checks are `build`, `container-image`, `sbom`, `scripts` and `e2e`. Do
+not require `render-target` or `render-deploy`: they are skipped on pull
+requests. A required check that no job reports, such as the former `worker`,
+`pages-build` or `pages-e2e`, leaves a pull request waiting forever.
+
+On `develop`, do not require branches to be up to date before merging: that
+would mean merging `develop` into the feature branch. Keep "Automatically delete
+head branches" off, or a feature branch is gone before it is released.
 
 ### Memory settings
 
