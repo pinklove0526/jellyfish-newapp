@@ -99,16 +99,53 @@ fall back to.
 - *A tile id with a dash* cannot be named in an environment variable (`MY_TILE`
   becomes `my.tile`). No tile has one today.
 
-**Render and Auto-Deploy off:** Render's
-[documentation](https://render.com/docs/configure-environment-variables) says you
-choose when saving: "Save, rebuild, and deploy", "Save and deploy" (existing
-build) or "Save only" (applies at the next deploy). It does not mention
-Auto-Deploy there, so that this works the same with Auto-Deploy off is
-**unconfirmed**. Two related facts are documented: a plain *Restart* does
+**Render and Auto-Deploy off:** setting an override with **Save and deploy**
+works with Auto-Deploy off, confirmed on this project's Render service by the
+repository owner. Render's
+[documentation](https://render.com/docs/configure-environment-variables) lists
+the choices ("Save, rebuild, and deploy", "Save and deploy", "Save only") but does
+not mention Auto-Deploy there. It does say that a plain *Restart* does
 [not pick up](https://render.com/docs/deploys#restarting-a-service) changed
-variables, and a changed *environment group* redeploys only services that have
-auto-deploy on. So set the variable on the service, not in a group. Which commit
-"Save, rebuild, and deploy" builds is not stated; avoid it here.
+variables, and that a changed *environment group* redeploys only services that
+have auto-deploy on. So set the variable on the service, not in a group. Which
+commit "Save, rebuild, and deploy" builds is not stated; avoid it here.
+
+## Server status tile
+
+`v1` (default) shows simulated numbers. `v2` shows real ones from the server.
+Enable it like any other version (see above):
+
+```
+MFE_VERSIONOVERRIDES_SERVER=v2
+```
+
+**Endpoint:** `GET /api/server-status`, sent with `Cache-Control: no-store`:
+
+```json
+{"uptimeMs": 11520000, "heapUsedBytes": 52428800, "heapMaxBytes": 259522560,
+ "liveThreadCount": 23, "availableProcessors": 1, "timestamp": "2026-01-02T03:04:05.678Z"}
+```
+
+It is public, also while the tile is on `v1`, so it returns these six fields and
+nothing that identifies the machine or its configuration. A test fails if a field
+is added. It logs one line at startup and nothing per request.
+
+**States:** *loading* (no answer yet), *data*, *stale* (the last request failed;
+the last good values stay, with their time) and *error* (never had an answer). The
+tile keeps retrying and recovers by itself. A failing endpoint is never a version
+fallback; that is only for a tile version that does not load.
+
+**Polling and the free hours:** every request keeps a free Render instance awake,
+and both sites share the monthly hours. So the tile
+
+- asks every 30 seconds, never twice at once, and gives up on a request after 10;
+- pauses while the browser tab is hidden;
+- stops after 5 minutes without mouse, touch or keyboard input on the page, and
+  continues only with **Resume updates** in its panel. Render then spins the
+  service down 15 minutes after the last request, if nothing else calls it.
+
+After a spin-down, the first request after resuming can take longer than 10
+seconds. The tile then shows *stale* and catches up on a later try.
 
 ## Run locally
 

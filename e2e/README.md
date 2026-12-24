@@ -15,17 +15,22 @@ through the override, and v2 falling back to v1. It needs a second instance of t
 app with the override set. Without `OVERRIDE_BASE_URL` those tests are skipped
 locally and fail in CI.
 
+`server-status.spec.js` does the same for the Server status tile's v2, with a third
+instance and `SERVER_V2_BASE_URL`. It answers `/api/server-status` from the test and
+uses Playwright's fake clock, so the real intervals are tested without waiting.
+
 ## Run locally
 
 ```bash
 mvn -B clean verify -Dgit.sha=$(git rev-parse HEAD)
 java -jar target/jellyfish-newapp-*.jar --server.port=8080 &
 MFE_VERSIONOVERRIDES_WEATHER=v2 java -jar target/jellyfish-newapp-*.jar --server.port=8081 &
+MFE_VERSIONOVERRIDES_SERVER=v2 java -jar target/jellyfish-newapp-*.jar --server.port=8082 &
 
 cd e2e
 npm ci
 npx playwright install chromium     # once
-OVERRIDE_BASE_URL=http://localhost:8081 npx playwright test
+OVERRIDE_BASE_URL=http://localhost:8081 SERVER_V2_BASE_URL=http://localhost:8082 npx playwright test
 npx playwright show-report          # after a failure
 ```
 

@@ -199,9 +199,9 @@ jobs:
             npx playwright install --with-deps chromium
           fi
 
-      # The second instance has the weather tile switched to v2, the way it is done
-      # on Render: with one environment variable.
-      - name: Start the app twice, with and without a version override
+      # The second and third instance have one tile each switched to v2 (weather,
+      # server), the way it is done on Render: with one environment variable.
+      - name: Start the app, with and without a version override
         run: |
           java_bin="${JAVA_HOME_17_X64:-$JAVA_HOME}/bin/java"
           "$java_bin" -version
@@ -210,11 +210,13 @@ jobs:
           echo $! > app.pid
           MFE_VERSIONOVERRIDES_WEATHER=v2 nohup "$java_bin" -jar "$jar" --server.port=8081 > app-override.log 2>&1 &
           echo $! >> app.pid
+          MFE_VERSIONOVERRIDES_SERVER=v2 nohup "$java_bin" -jar "$jar" --server.port=8082 > app-server-v2.log 2>&1 &
+          echo $! >> app.pid
           start=$(date +%s)
-          for port in 8080 8081; do
+          for port in 8080 8081 8082; do
             until curl -fsS -o /dev/null "http://localhost:$port/api/manifest"; do
               if [ $(( $(date +%s) - start )) -ge 60 ]; then
-                cat app.log app-override.log
+                cat app.log app-override.log app-server-v2.log
                 echo "::error::/api/manifest did not respond on port $port within 60s"
                 exit 1
               fi
@@ -222,12 +224,14 @@ jobs:
             done
           done
           grep "Tile 'weather' is overridden: active version 'v2'" app-override.log
+          grep "Tile 'server' is overridden: active version 'v2'" app-server-v2.log
 
       - name: Run Playwright tests
         working-directory: e2e
         env:
           BASE_URL: http://localhost:8080
           OVERRIDE_BASE_URL: http://localhost:8081
+          SERVER_V2_BASE_URL: http://localhost:8082
           E2E_EXPECTED_SHA: ${{ github.sha }}
         run: npx playwright test
 
@@ -245,6 +249,7 @@ jobs:
             e2e/test-results
             app.log
             app-override.log
+            app-server-v2.log
           if-no-files-found: warn
 
   # Picks the GitHub Environment for the deploy below: staging -> render
