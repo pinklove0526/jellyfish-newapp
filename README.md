@@ -16,7 +16,8 @@ vanilla JavaScript and [w3.css](https://www.w3schools.com/w3css/).
 > [`e2e/`](e2e/README.md).
 
 > **Production** is the Spring Boot app on a Render free web service, deployed
-> from `staging`; see [Production (Render)](#production-render).
+> from `staging`. A second free service, the dev site, is deployed from `develop`.
+> See [Deployment (Render)](#deployment-render).
 
 ## Micro-frontend concept mapping
 
@@ -66,18 +67,19 @@ feature branch -> PR to `develop` -> PR from `develop` to `staging`
 | Branch | What it is for |
 |---|---|
 | feature branches | One change each, branched off `develop` and merged only through a PR to `develop`. |
-| `develop` | Where changes are integrated and tested. CI runs on every push and pull request. **Nothing deploys from `develop`.** |
-| `staging` | The production branch and the source of truth for the live site. It only receives changes through a PR from `develop`, and **a merge to `staging` deploys to Render** (see [Production (Render)](#production-render)). |
+| `develop` | Where changes are integrated and tested. CI runs on every push and pull request, and **a merge to `develop` deploys the dev site**, once it is [set up](#one-time-setup-you-do-this). |
+| `staging` | The production branch and the source of truth for the live site. It only receives changes through a PR from `develop`, and **a merge to `staging` deploys production** (see [Deployment (Render)](#deployment-render)). |
 
 > **Naming quirk:** the branch is called `staging`, but this is not a
-> pre-production stage and there is no separate production. The site that
-> `staging` produces *is* production. The deployment uses the GitHub
-> Environment `render`.
+> pre-production stage. The site that `staging` produces *is* production
+> (GitHub Environment `render`). The dev site comes from `develop` (GitHub
+> Environment `render-dev`).
 
 To release a change:
 
 1. Open a PR from a feature branch to `develop`. CI runs (`render-deploy` is
-   skipped on pull requests). Merge when it is green.
+   skipped on pull requests). Merge when it is green; the dev site then gets
+   that commit.
 2. Open a PR from `develop` to `staging`. CI runs again on that PR. Merge when it
    is green.
 3. The merge is a push to `staging`. The pipeline runs on the resulting commit
@@ -95,12 +97,12 @@ pushed to it directly.
   OpenJDK 17 and Maven, and runs it on the OpenJDK 17 distroless image as a
   non-root user, listening on `$PORT` (8080 when unset). CI builds and
   smoke-tests it; Render builds its own copy from the same file.
-- **Render (production):** see [Production (Render)](#production-render).
+- **Render:** production and the dev site; see [Deployment (Render)](#deployment-render).
 - **Build info:** `/api/manifest` includes the app version, build time and the
   git SHA the build was made from. Pass the SHA with `-Dgit.sha=<sha>` for Maven
   or `--build-arg GIT_SHA=<sha>` for `docker build`; without `GIT_SHA`, the
   image build uses `RENDER_GIT_COMMIT`. With neither it shows `unknown`.
-- **CI** (`.github/workflows/ci.yml`) has six jobs:
+- **CI** (`.github/workflows/ci.yml`) has seven jobs:
   - `build`: `mvn verify` inside the OpenJDK 17 image.
   - `container-image`: builds the image and smoke-tests it at Render free
     limits (512 MB, 0.1 CPU).
@@ -108,18 +110,26 @@ pushed to it directly.
     notice, and security and license reports (uploaded as the `sbom`
     artifact). Vulnerabilities are report-only; a known malicious package
     fails the job.
-  - `scripts`: self-tests the post-deploy smoke test and the Render trigger
-    against local stubs.
+  - `scripts`: self-tests the post-deploy smoke test, the Render trigger and the
+    branch-to-environment mapping.
   - `e2e`: runs the Playwright tests in [`e2e/`](e2e/README.md) (Chromium only)
     against the jar built by `build`. On failure the HTML report, traces and
     screenshots are uploaded as the `e2e-report` artifact.
-  - `render-deploy`: runs only on a push to `staging`, after the five jobs above
-    passed on that same commit.
+  - `render-target`: on a push to `staging` or `develop`, picks the GitHub
+    Environment to deploy to.
+  - `render-deploy`: deploys to it, after the six jobs above passed on that same
+    commit. Both are skipped on pull requests.
 
-## Production (Render)
+## Deployment (Render)
 
-Production is the real Spring MVC app, built from the `Dockerfile` by a
-[Render](https://render.com) **free** web service and deployed from `staging`.
+Two [Render](https://render.com) **free** web services run the real Spring MVC
+app, built from the `Dockerfile`:
+
+| | Production | Dev site |
+|---|---|---|
+| Deployed on a push to | `staging` | `develop` |
+| GitHub Environment | `render` | `render-dev` |
+| Settings missing | the job fails | the deploy is skipped with a warning |
 
 - **It sleeps when idle.** A free service spins down after 15 minutes without
   inbound traffic. The next request wakes it, which Render puts at about one
@@ -132,6 +142,13 @@ Production is the real Spring MVC app, built from the `Dockerfile` by a
   are suspended until the next month; no persistent disk; Render may restart it
   at any time; on a Hobby workspace, 500 build minutes per month. Render says not
   to use free instances for production applications.
+- **Both services share those hours and minutes** if they are in the same Render
+  workspace. A month has up to 744 hours, so 750 cover one service that never
+  sleeps, not two. If the hours run out, Render suspends **both**, production
+  included. If the build minutes run out and there is no payment method (or the
+  spend limit is reached), neither can deploy until the next month. Every merge to
+  `develop` now uses build minutes, so do not keep the dev site awake with a
+  pinger.
 
 ### How a deploy happens
 
@@ -141,7 +158,8 @@ Render builds the commit CI tested, not whatever is newest. It then polls
 `/api/manifest` for up to 15 minutes until it answers HTTP 200 with
 `build.gitSha` equal to that commit. The log names which of the two checks is
 failing. Render keeps serving the previous version until the new one passes its
-health check.
+health check. Deploys to one environment never overlap; the two environments do
+not wait for each other.
 
 The SHA reaches the image because Render passes a service's environment
 variables to Docker builds as build arguments, and sets `RENDER_GIT_COMMIT`
@@ -151,12 +169,31 @@ do not say that this default variable is passed as a build argument; the first
 deploy (2026-12-23) showed that it is, and that with `ref` it holds the
 requested commit.
 
+### Why a `develop` push cannot reach production
+
+Both sites use the same job and the same setting names, so the environment
+decides which hook is called:
+
+1. `.github/scripts/render-target.sh` holds the only mapping: `staging` ->
+   `render`, `develop` -> `render-dev`, anything else is refused. GitHub gives a
+   job the secrets of its own environment only.
+2. GitHub falls back to a **repository or organization secret** of the same name
+   when an environment has none. `render-target` runs without an environment, so
+   it sees exactly those; if it finds one, the dev site is not deployed.
+3. Before the hook is called, the script checks again that the branch and the
+   environment belong together.
+
+`render-target.test.sh` tests all three. Two things remain with the owner:
+restrict `render` to the `staging` branch (below), which also stops a changed
+workflow on another branch, and do not paste production's hook URL into
+`render-dev`. CI cannot detect that.
+
 ### One-time setup (you do this)
 
-In Render:
+Do this once per service. In Render:
 
 1. New **Web Service** from this repository, language **Docker**, branch
-   `staging`, compute plan **Free**.
+   `staging` (production) or `develop` (dev), compute plan **Free**.
 2. **Auto-Deploy: Off.** Otherwise Render deploys on push without waiting for CI.
    Do not use "After CI Checks Pass": it waits for every check on the commit,
    which includes `render-deploy` itself.
@@ -165,21 +202,26 @@ In Render:
    whether Render sets `PORT` itself is unconfirmed.
 5. Copy the **deploy hook URL** (service Settings). Treat it as a password.
 
-In GitHub (Settings -> Environments), create an environment named `render`,
-restrict its deployment branches to `staging`, and add:
+In GitHub (Settings -> Environments), create the environment, `render` or
+`render-dev`. Restrict its deployment branches to `staging` or `develop`
+respectively, and add to it:
 
-- **secret** `RENDER_DEPLOY_HOOK_URL`: the deploy hook URL. It must be a
-  secret, not a variable: a variable is shown in plain text.
-- **variable** `RENDER_SERVICE_URL`: the service's public URL, as shown in
-  Render. It is on `onrender.com`, not `render.com`. (A repository variable
-  works too.)
+- **secret** `RENDER_DEPLOY_HOOK_URL`: that service's deploy hook URL. It must be
+  a secret, not a variable: a variable is shown in plain text.
+- **variable** `RENDER_SERVICE_URL`: that service's public URL, as shown in
+  Render. It is on `onrender.com`, not `render.com`.
+
+Do not create either of them under Settings -> Secrets and variables -> Actions
+as a *repository* secret or variable. If production's are there now, add them to
+`render` first, then delete the repository ones; until then production deploys
+with a warning and the dev site is skipped.
 
 ### Branch protection (owner)
 
 On `staging` (a ruleset or a branch protection rule): require a pull request,
 block force pushes and deletion, and require these status checks: `build`,
-`container-image`, `sbom`, `scripts`, `e2e`. Do not require `render-deploy`: it
-is skipped on pull requests. A required check that no job reports, such as the
+`container-image`, `sbom`, `scripts`, `e2e`. Do not require `render-target` or
+`render-deploy`: they are skipped on pull requests. A required check that no job reports, such as the
 former `worker`, `pages-build` or `pages-e2e`, leaves a pull request waiting
 forever.
 
@@ -206,9 +248,12 @@ requests. Render's hardware will differ.
 In the order to check. These failures have not been reproduced on Render, so
 how they look there is unconfirmed.
 
-1. **`render-deploy` is skipped.** It runs only for a push to `staging` whose
-   five `needs` jobs passed.
-2. **"Check the Render settings" fails.** The secret or variable above is missing.
+1. **`render-deploy` is skipped.** It runs only for a push to `staging` or
+   `develop` whose `needs` jobs all passed.
+2. **"Check the Render settings" fails, or warns "Dev site not deployed".** A
+   secret or variable is missing or in the wrong place; the message says which.
+   A skipped dev deploy leaves the job green, and GitHub still lists it as a
+   `render-dev` deployment.
 3. **"Trigger the Render deploy" fails.** 401 or 404: copy the hook URL again.
    409: the service is suspended (for example, out of free hours). "No response":
    check Render's Events page before re-running.
@@ -228,7 +273,7 @@ how they look there is unconfirmed.
      failed and Render kept the old version.
 
 Re-running `render-deploy` deploys **that run's** commit again, so re-running an
-old run rolls production back. If the commit is already live, the smoke test
+old run rolls that site back. If the commit is already live, the smoke test
 passes at once and says nothing about the new build.
 
 ## Roadmap
