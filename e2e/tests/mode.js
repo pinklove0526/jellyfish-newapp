@@ -6,6 +6,8 @@ export const BASE_URL = withSlash(process.env.BASE_URL || 'http://localhost:8080
 
 // A second instance of the app, started with MFE_VERSIONOVERRIDES_WEATHER=v2.
 export const OVERRIDE_BASE_URL = process.env.OVERRIDE_BASE_URL && withSlash(process.env.OVERRIDE_BASE_URL);
+// A third one, started with MFE_VERSIONOVERRIDES_SERVER=v2.
+export const SERVER_V2_BASE_URL = process.env.SERVER_V2_BASE_URL && withSlash(process.env.SERVER_V2_BASE_URL);
 
 // Where the shell gets its manifest. REL is for requests, ATTR is the value the
 // shell shows in the Runtime graph (the page's data-manifest-url as served).
