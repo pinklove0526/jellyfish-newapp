@@ -142,8 +142,7 @@ jobs:
             */*_risk-report.*
           if-no-files-found: warn
 
-  # The post-deploy smoke test and the deploy trigger gate production, so test
-  # them against local stubs.
+  # The deploy scripts gate both sites, so test them against local stubs.
   scripts:
     runs-on: ubuntu-latest
     steps:
@@ -154,6 +153,9 @@ jobs:
 
       - name: Self-test the Render deploy trigger
         run: .github/scripts/render-deploy.test.sh
+
+      - name: Self-test the branch-to-environment mapping
+        run: .github/scripts/render-target.test.sh
 
   # Drives the jar built by the build job in a real browser (Playwright,
   # Chromium only): every tile, the failure paths, the diagnostics tiles and the
@@ -197,32 +199,45 @@ jobs:
             npx playwright install --with-deps chromium
           fi
 
-      - name: Start the app
+      # The second and third instance have one tile each switched to v2 (weather,
+      # server), the way it is done on Render: with one environment variable.
+      - name: Start the app, with and without a version override
         run: |
           java_bin="${JAVA_HOME_17_X64:-$JAVA_HOME}/bin/java"
           "$java_bin" -version
-          nohup "$java_bin" -jar "$(ls app/*.jar | head -1)" --server.port=8080 > app.log 2>&1 &
+          jar="$(ls app/*.jar | head -1)"
+          nohup "$java_bin" -jar "$jar" --server.port=8080 > app.log 2>&1 &
           echo $! > app.pid
+          MFE_VERSIONOVERRIDES_WEATHER=v2 nohup "$java_bin" -jar "$jar" --server.port=8081 > app-override.log 2>&1 &
+          echo $! >> app.pid
+          MFE_VERSIONOVERRIDES_SERVER=v2 nohup "$java_bin" -jar "$jar" --server.port=8082 > app-server-v2.log 2>&1 &
+          echo $! >> app.pid
           start=$(date +%s)
-          until curl -fsS -o /dev/null http://localhost:8080/api/manifest; do
-            if [ $(( $(date +%s) - start )) -ge 60 ]; then
-              cat app.log
-              echo "::error::/api/manifest did not respond within 60s"
-              exit 1
-            fi
-            sleep 1
+          for port in 8080 8081 8082; do
+            until curl -fsS -o /dev/null "http://localhost:$port/api/manifest"; do
+              if [ $(( $(date +%s) - start )) -ge 60 ]; then
+                cat app.log app-override.log app-server-v2.log
+                echo "::error::/api/manifest did not respond on port $port within 60s"
+                exit 1
+              fi
+              sleep 1
+            done
           done
+          grep "Tile 'weather' is overridden: active version 'v2'" app-override.log
+          grep "Tile 'server' is overridden: active version 'v2'" app-server-v2.log
 
       - name: Run Playwright tests
         working-directory: e2e
         env:
           BASE_URL: http://localhost:8080
+          OVERRIDE_BASE_URL: http://localhost:8081
+          SERVER_V2_BASE_URL: http://localhost:8082
           E2E_EXPECTED_SHA: ${{ github.sha }}
         run: npx playwright test
 
-      - name: Stop the app
+      - name: Stop the apps
         if: always()
-        run: kill "$(cat app.pid)" 2>/dev/null || true
+        run: xargs kill < app.pid 2>/dev/null || true
 
       - name: Upload report, traces and screenshots
         if: failure()
@@ -233,47 +248,70 @@ jobs:
             e2e/playwright-report
             e2e/test-results
             app.log
+            app-override.log
+            app-server-v2.log
           if-no-files-found: warn
 
-  # Production: asks Render to build and deploy exactly the commit that was just
-  # tested, then waits until the public site reports it (see the README). Only on a
-  # push to the staging branch. The Render service must have Auto-Deploy off, or
-  # it would deploy without waiting for these checks.
+  # Picks the GitHub Environment for the deploy below: staging -> render
+  # (production), develop -> render-dev. This job has no environment itself, so
+  # the only Render settings it can see are repository- or organization-level
+  # ones, which an environment without its own would silently fall back to.
+  render-target:
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+      repo_level_settings: ${{ steps.target.outputs.repo_level_settings }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick the environment
+        id: target
+        env:
+          REPO_LEVEL_SETTINGS: ${{ secrets.RENDER_DEPLOY_HOOK_URL != '' || vars.RENDER_SERVICE_URL != '' }}
+        run: |
+          environment="$(.github/scripts/render-target.sh environment)" || { echo "$environment"; exit 1; }
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
+          echo "repo_level_settings=$REPO_LEVEL_SETTINGS" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_REF deploys to '$environment'"
+
+  # Asks Render to build and deploy exactly the commit that was just tested, then
+  # waits until the public site reports it (see the README). The same job serves
+  # production and dev; only the environment, and so the secret and the variable,
+  # differ. Both Render services must have Auto-Deploy off, or they would deploy
+  # without waiting for these checks.
   render-deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
-    needs: [build, container-image, sbom, scripts, e2e]
+    needs: [build, container-image, sbom, scripts, e2e, render-target]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
-      name: render
+      name: ${{ needs.render-target.outputs.environment }}
       url: ${{ vars.RENDER_SERVICE_URL }}
-    # One deploy at a time. A job that has started is never cancelled.
+    # One deploy at a time per environment. A job that has started is never
+    # cancelled.
     concurrency:
-      group: render-deploy
+      group: render-deploy-${{ needs.render-target.outputs.environment }}
       cancel-in-progress: false
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
 
+      # Fails production, but only skips dev, if the settings are missing.
       - name: Check the Render settings are configured
+        id: settings
         env:
-          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          DEPLOY_ENVIRONMENT: ${{ needs.render-target.outputs.environment }}
+          REPO_LEVEL_SETTINGS: ${{ needs.render-target.outputs.repo_level_settings }}
+          HOOK_IS_SET: ${{ secrets.RENDER_DEPLOY_HOOK_URL != '' }}
           RENDER_SERVICE_URL: ${{ vars.RENDER_SERVICE_URL }}
-        run: |
-          missing=0
-          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
-            echo "::error::The secret RENDER_DEPLOY_HOOK_URL is not set. Add it to the 'render' environment; see the README."
-            missing=1
-          fi
-          case "$RENDER_SERVICE_URL" in
-            https://*) ;;
-            *) echo "::error::The variable RENDER_SERVICE_URL must be the service's https:// URL; see the README."; missing=1 ;;
-          esac
-          exit "$missing"
+        run: .github/scripts/render-target.sh settings
 
       # The hook URL is a credential: the script never prints it.
       - name: Trigger the Render deploy
+        if: steps.settings.outputs.ready == 'true'
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
           DEPLOY_SHA: ${{ github.sha }}
@@ -282,6 +320,7 @@ jobs:
       # Covers the Render build and a free instance's cold start. Until the new
       # instance is healthy, Render keeps serving the previous commit.
       - name: Smoke test the deployment
+        if: steps.settings.outputs.ready == 'true'
         env:
           BASE_URL: ${{ vars.RENDER_SERVICE_URL }}
           EXPECTED_SHA: ${{ github.sha }}
@@ -289,11 +328,13 @@ jobs:
         run: .github/scripts/smoke-test.sh
 
       - name: Summary
+        if: steps.settings.outputs.ready == 'true'
         env:
+          DEPLOY_ENVIRONMENT: ${{ needs.render-target.outputs.environment }}
           URL: ${{ vars.RENDER_SERVICE_URL }}
         run: |
           {
-            echo "### Production deployed to Render (branch staging)"
+            echo "### Deployed to Render ($DEPLOY_ENVIRONMENT, branch $GITHUB_REF_NAME)"
             echo "- URL: $URL"
             echo "- Commit: $GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
