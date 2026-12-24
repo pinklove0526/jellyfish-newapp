@@ -18,10 +18,11 @@ maps() { # event ref expected ("" = refused)
 }
 maps push refs/heads/staging render
 maps push refs/heads/develop render-dev
-maps push refs/heads/main ""
+maps push refs/heads/master ""
 maps push refs/heads/feature/staging ""
 maps push refs/tags/staging ""
 maps pull_request refs/heads/staging ""
+maps pull_request refs/heads/master ""
 maps pull_request refs/pull/1/merge ""
 maps workflow_dispatch refs/heads/develop ""
 

@@ -1,10 +1,13 @@
 name: CI
 
+# Pull requests only run the checks. A push to develop or staging runs them again
+# and then deploys. A push to master runs nothing: it is only fast-forwarded to a
+# staging commit that was already tested and deployed.
 on:
   push:
-    branches: [main, develop, staging]
+    branches: [develop, staging]
   pull_request:
-    branches: [main, develop, staging]
+    branches: [develop, staging, master]
 
 permissions:
   contents: read
