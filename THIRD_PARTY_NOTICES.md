@@ -31,7 +31,7 @@ These files are copied into the repository and served to browsers.
   allowed.
 
 **Decision:** both CSS files are bundled intentionally and are served by the app
-itself, with no CDN, so the Cloudflare deployment has no external runtime
+itself, with no CDN, so the deployed app has no external runtime
 dependency. The licensing question above stays open; if it ever needs closing,
 the routes are written permission from W3Schools or replacing the file with a
 library under a known license.
@@ -97,7 +97,5 @@ it (code, copy or content) was copied.
 
 - Test-only dependencies (`spring-boot-starter-test` and its dependencies) are not
   shipped.
-- The Cloudflare Worker's development tooling (`wrangler`, `typescript`, listed in
-  `package.json`) is not shipped to users and was not audited here.
 - The Docker base images (Microsoft Build of OpenJDK 17 and its distroless
   variant) carry their own licenses and were not audited here.
