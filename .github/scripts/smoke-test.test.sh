@@ -41,7 +41,7 @@ run() { # name expected_exit expected_text steps [env...]
     python3 "$work/stub.py" "$port" "$steps" /api/manifest & server_pid=$!
     for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
   fi
-  out="$(env BASE_URL="http://127.0.0.1:$port" EXPECTED_SHA="$sha" SMOKE_DEADLINE_SECONDS=4 \
+  out="$(env BASE_URL="http://127.0.0.1:$port${BASE_SUFFIX:-}" EXPECTED_SHA="$sha" SMOKE_DEADLINE_SECONDS=4 \
         SMOKE_INITIAL_BACKOFF_SECONDS=1 SMOKE_MAX_BACKOFF_SECONDS=1 SMOKE_REQUEST_TIMEOUT_SECONDS=2 \
         "$@" "$here/smoke-test.sh" 2>&1)"; got=$?
   stop_server; wait 2>/dev/null
@@ -56,6 +56,8 @@ run "persistent 503 fails"                                 1 "HTTP 503"         
 run "200 without build info fails"                         1 "build.gitSha is '<missing>'" "200:-"
 run "nothing listening fails"                              1 "no HTTP response"          "NOSERVER"
 run "an HTML loading page is retried until the manifest"    0 "after 2 attempt(s)"        "200:html,200:$sha"
+BASE_SUFFIX=""  run "service URL without a trailing slash"           0 "/api/manifest answered 200 with build.gitSha $sha after 1 attempt(s)" "200:$sha"
+BASE_SUFFIX="/" run "service URL with a trailing slash"              0 "/api/manifest answered 200 with build.gitSha $sha after 1 attempt(s)" "200:$sha"
 run "a failed status check is named"                       1 "check 'HTTP 200' failed"   "502:-"
 run "a failed SHA check is named"                          1 "check 'build.gitSha' failed" "200:$old"
 run "non-https URL is refused"                             2 "must be an https:// URL"   "200:$sha" BASE_URL=http://example.com
