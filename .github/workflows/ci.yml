@@ -199,32 +199,41 @@ jobs:
             npx playwright install --with-deps chromium
           fi
 
-      - name: Start the app
+      # The second instance has the weather tile switched to v2, the way it is done
+      # on Render: with one environment variable.
+      - name: Start the app twice, with and without a version override
         run: |
           java_bin="${JAVA_HOME_17_X64:-$JAVA_HOME}/bin/java"
           "$java_bin" -version
-          nohup "$java_bin" -jar "$(ls app/*.jar | head -1)" --server.port=8080 > app.log 2>&1 &
+          jar="$(ls app/*.jar | head -1)"
+          nohup "$java_bin" -jar "$jar" --server.port=8080 > app.log 2>&1 &
           echo $! > app.pid
+          MFE_VERSIONOVERRIDES_WEATHER=v2 nohup "$java_bin" -jar "$jar" --server.port=8081 > app-override.log 2>&1 &
+          echo $! >> app.pid
           start=$(date +%s)
-          until curl -fsS -o /dev/null http://localhost:8080/api/manifest; do
-            if [ $(( $(date +%s) - start )) -ge 60 ]; then
-              cat app.log
-              echo "::error::/api/manifest did not respond within 60s"
-              exit 1
-            fi
-            sleep 1
+          for port in 8080 8081; do
+            until curl -fsS -o /dev/null "http://localhost:$port/api/manifest"; do
+              if [ $(( $(date +%s) - start )) -ge 60 ]; then
+                cat app.log app-override.log
+                echo "::error::/api/manifest did not respond on port $port within 60s"
+                exit 1
+              fi
+              sleep 1
+            done
           done
+          grep "Tile 'weather' is overridden: active version 'v2'" app-override.log
 
       - name: Run Playwright tests
         working-directory: e2e
         env:
           BASE_URL: http://localhost:8080
+          OVERRIDE_BASE_URL: http://localhost:8081
           E2E_EXPECTED_SHA: ${{ github.sha }}
         run: npx playwright test
 
-      - name: Stop the app
+      - name: Stop the apps
         if: always()
-        run: kill "$(cat app.pid)" 2>/dev/null || true
+        run: xargs kill < app.pid 2>/dev/null || true
 
       - name: Upload report, traces and screenshots
         if: failure()
@@ -235,6 +244,7 @@ jobs:
             e2e/playwright-report
             e2e/test-results
             app.log
+            app-override.log
           if-no-files-found: warn
 
   # Picks the GitHub Environment for the deploy below: staging -> render
