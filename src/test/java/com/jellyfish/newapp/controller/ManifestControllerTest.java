@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
@@ -70,9 +71,22 @@ class ManifestControllerTest {
     @Test
     void everyModuleUrlInTheManifestIsActuallyServed() throws Exception {
         for (JsonNode tile : manifest().get("tiles")) {
-            mockMvc.perform(get(tile.get("moduleUrl").asText()))
-                    .andExpect(status().isOk());
+            for (JsonNode version : tile.get("versions")) {
+                mockMvc.perform(get(version.get("moduleUrl").asText()))
+                        .andExpect(status().isOk());
+            }
         }
+    }
+
+    @Test
+    void weatherOffersTwoVersionsAndDefaultsToTheFirst() throws Exception {
+        mockMvc.perform(get("/api/manifest"))
+                .andExpect(jsonPath("$.tiles[?(@.id=='weather')].activeVersion", contains("v1")))
+                .andExpect(jsonPath("$.tiles[?(@.id=='weather')].defaultVersion", contains("v1")))
+                .andExpect(jsonPath("$.tiles[?(@.id=='weather')].versions.v1.moduleUrl",
+                        contains("/tiles/weather/v1/index.js")))
+                .andExpect(jsonPath("$.tiles[?(@.id=='weather')].versions.v2.moduleUrl",
+                        contains("/tiles/weather/v2/index.js")));
     }
 
     @Test
@@ -93,8 +107,9 @@ class ManifestControllerTest {
     @SpringBootTest(properties = {
             "mfe.tiles[0].id=solo",
             "mfe.tiles[0].title=Solo",
-            "mfe.tiles[0].version=2.1.0",
-            "mfe.tiles[0].module-url=/tiles/solo/v2/index.js",
+            "mfe.tiles[0].default-version=v2",
+            "mfe.tiles[0].versions.v2.version=2.1.0",
+            "mfe.tiles[0].versions.v2.module-url=/tiles/solo/v2/index.js",
             "mfe.tiles[0].enabled=false",
             "mfe.tiles[0].color=teal"
     })

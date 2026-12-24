@@ -175,7 +175,7 @@ test.describe('diagnostics tiles', () => {
 		await expect(m.extra.locator('svg path')).toHaveCount(13); // manifest -> each tile
 		await expect(m.extra).toContainText(`Manifest ${MANIFEST_ATTR}: live`);
 		await expect(m.extra).toContainText('Broken demo failed: deliberate failure in mount()');
-		await expect(m.extra.locator('svg text', { hasText: /^live · \d+ ms$/ })).toHaveCount(12);
+		await expect(m.extra.locator('svg text', { hasText: /^v1\.0\.0 · live · \d+ ms$/ })).toHaveCount(12);
 		await expect(m.extra.locator('svg text', { hasText: /^failed$/ })).toHaveCount(1);
 	});
 

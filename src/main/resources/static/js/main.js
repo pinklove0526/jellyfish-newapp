@@ -10,6 +10,10 @@
 // its own try/catch, and loading is bounded by TILE_TIMEOUT_MS. A tile that
 // throws, hangs or 404s becomes an "unavailable" frame; the rest keep running.
 //
+// Versions: the manifest names each tile's active version and its default. If a
+// version other than the default fails to load or mount, the shell cleans up and
+// loads the default instead, and marks the tile as running on fallback.
+//
 // The shell publishes its own state as "shell:runtime" on the bus (a snapshot
 // of the manifest request and of every tile's status), which the diagnostics
 // tiles draw. Subscribe with { replay: true } to get the latest snapshot.
@@ -61,7 +65,8 @@ function openModal(frame, info) {
     $('modal-title').textContent = frame.dataset.title;
     $('modal-body').textContent = info.body || '';
     $('modal-extra').replaceChildren(...(hasNode ? [info.node] : []));
-    $('modal-meta').textContent = 'Module ' + frame.dataset.moduleUrl + ' · v' + frame.dataset.version;
+    $('modal-meta').textContent = 'Module ' + frame.dataset.moduleUrl + ' · v' + frame.dataset.version
+        + (frame.dataset.fallbackFrom ? ' · fallback, v' + frame.dataset.fallbackFrom + ' failed' : '');
 
     const actions = $('modal-actions');
     actions.replaceChildren();
@@ -108,15 +113,15 @@ function safeDetail(mod, tile) {
 
 // --- Tiles ------------------------------------------------------------------
 
-function createFrame(tile) {
+function createFrame(tile, running) {
     const frame = document.createElement('button');
     frame.type = 'button';
     frame.className = 'tile ' + (SIZE_CLASS[tile.size] || SIZE_CLASS.small) + ' w3-win8-' + tile.color;
     frame.dataset.tile = tile.id;
     frame.dataset.title = tile.title;
     frame.dataset.color = 'w3-win8-' + tile.color;
-    frame.dataset.version = tile.version;
-    frame.dataset.moduleUrl = tile.moduleUrl;
+    frame.dataset.version = running.version;
+    frame.dataset.moduleUrl = running.moduleUrl;
 
     frame.addEventListener('pointerdown', () => frame.classList.add('pressed'));
     ['pointerup', 'pointerleave', 'pointercancel'].forEach((evt) => {
@@ -149,18 +154,34 @@ function markUnavailable(frame, tile, reason) {
     frame.title = tile.title + ': ' + reason;
 }
 
-async function loadTile(tile, frame, entry) {
-    const started = performance.now();
-    const ctx = { id: tile.id, title: tile.title, version: tile.version, setStatus, flip, bus };
+function errorText(tile, candidate) {
+    return 'Tile "' + tile.id + '" v' + candidate.version;
+}
+
+function safeUnmount(mod, name) {
+    try {
+        // Let a tile that failed half-way stop whatever mount() already started.
+        if (mod && typeof mod.unmount === 'function') {
+            mod.unmount();
+        }
+    } catch (error) {
+        console.error(name + ' unmount() failed:', error);
+    }
+}
+
+// Loads one version of a tile into the frame. Resolves to its module, or cleans
+// up after it and rejects.
+async function mountVersion(tile, candidate, frame) {
+    const ctx = { id: tile.id, title: tile.title, version: candidate.version, setStatus, flip, bus };
+    const name = errorText(tile, candidate);
     let mod;
     let timedOut = false;
     let timer;
 
     const work = (async () => {
         // import() resolves a relative specifier against this file, not the page, so
-        // resolve against the page first. Under Spring the manifest paths are absolute
-        // and this changes nothing; the static snapshot's are relative to the site.
-        mod = await import(new URL(tile.moduleUrl, document.baseURI).href);
+        // resolve against the page first.
+        mod = await import(new URL(candidate.moduleUrl, document.baseURI).href);
         if (timedOut) {
             return;
         }
@@ -168,6 +189,10 @@ async function loadTile(tile, frame, entry) {
             throw new TypeError('module has no mount()');
         }
         await mod.mount(frame, ctx);
+        if (timedOut) {
+            // It was given up on while mounting: stop what it started since then.
+            safeUnmount(mod, name);
+        }
     })();
     const deadline = new Promise((resolve, reject) => {
         timer = setTimeout(() => {
@@ -178,26 +203,68 @@ async function loadTile(tile, frame, entry) {
 
     try {
         await Promise.race([work, deadline]);
+        return mod;
+    } catch (error) {
+        safeUnmount(mod, name);
+        throw error;
+    } finally {
         clearTimeout(timer);
-        const badge = document.createElement('span');
-        badge.className = 'version';
-        badge.textContent = 'v' + tile.version;
-        badge.title = tile.moduleUrl;
-        frame.appendChild(badge);
-        frame.addEventListener('click', () => openModal(frame, safeDetail(mod, tile)));
+    }
+}
+
+// The default version, if a different one is active and so can be fallen back from.
+function fallbackFor(tile) {
+    const versions = tile.versions || {};
+    return tile.activeVersion !== tile.defaultVersion ? versions[tile.defaultVersion] : undefined;
+}
+
+function markLive(frame, tile, running, mod, fallback) {
+    const badge = document.createElement('span');
+    badge.className = 'version';
+    badge.textContent = 'v' + running.version + (fallback ? ' · fallback' : '');
+    badge.title = running.moduleUrl + (fallback ? ' (v' + fallback.version + ' failed: ' + fallback.reason + ')' : '');
+    frame.appendChild(badge);
+    if (fallback) {
+        frame.classList.add('fallback');
+        frame.dataset.fallbackFrom = fallback.version;
+    }
+    frame.addEventListener('click', () => openModal(frame, safeDetail(mod, tile)));
+}
+
+async function loadTile(tile, frame, entry) {
+    const started = performance.now();
+    const fallback = fallbackFor(tile);
+    let running = { version: tile.version, moduleUrl: tile.moduleUrl };
+    try {
+        let mod;
+        try {
+            mod = await mountVersion(tile, running, frame);
+        } catch (error) {
+            if (!fallback) {
+                throw error;
+            }
+            console.error(errorText(tile, running) + ' failed, falling back to v' + fallback.version + ':', error);
+            entry.fallback = { version: running.version, moduleUrl: running.moduleUrl, reason: describe(error) };
+            running = fallback;
+            entry.version = running.version;
+            entry.moduleUrl = running.moduleUrl;
+            // A new frame, so that nothing the failed version left on the old one, or
+            // still does to it later, can reach the default version.
+            const fresh = createFrame(tile, running);
+            const focused = document.activeElement === frame;
+            frame.replaceWith(fresh);
+            frame = fresh;
+            if (focused) {
+                frame.focus();
+            }
+            publish();
+            mod = await mountVersion(tile, running, frame);
+        }
+        markLive(frame, tile, running, mod, entry.fallback);
         entry.status = 'live';
     } catch (error) {
         // Only this tile is affected; the rest of the shell keeps running.
-        clearTimeout(timer);
         console.error('Tile "' + tile.id + '" is unavailable:', error);
-        try {
-            // Let a tile that failed half-way stop whatever mount() already started.
-            if (mod && typeof mod.unmount === 'function') {
-                mod.unmount();
-            }
-        } catch (cleanupError) {
-            console.error('Tile "' + tile.id + '" unmount() failed:', cleanupError);
-        }
         entry.status = 'failed';
         entry.reason = describe(error);
         markUnavailable(frame, tile, entry.reason);
@@ -226,7 +293,7 @@ function renderGroups(tiles) {
             container.appendChild(section);
             sections.set(tile.group, grid);
         }
-        const frame = createFrame(tile);
+        const frame = createFrame(tile, tile);
         sections.get(tile.group).appendChild(frame);
         pending.push(loadTile(tile, frame, runtime.tiles[index]));
     });
@@ -269,13 +336,18 @@ async function boot() {
         group: tile.group,
         status: tile.enabled ? 'loading' : 'disabled',
         reason: null,
+        // Set when the active version failed: { version, moduleUrl, reason } of that
+        // version. version and moduleUrl above are then the default's.
+        fallback: null,
         ms: null
     }));
     publish();
 
     await renderGroups(tiles);
     const failed = runtime.tiles.filter((entry) => entry.status === 'failed').length;
-    setStatus(failed === 0 ? 'Ready' : 'Ready · ' + failed + (failed === 1 ? ' tile' : ' tiles') + ' unavailable');
+    const onFallback = runtime.tiles.filter((entry) => entry.status === 'live' && entry.fallback).length;
+    const count = (n, what) => (n === 0 ? '' : ' · ' + n + (n === 1 ? ' tile ' : ' tiles ') + what);
+    setStatus('Ready' + count(failed, 'unavailable') + count(onFallback, 'on fallback'));
 }
 
 // --- Wiring -----------------------------------------------------------------
