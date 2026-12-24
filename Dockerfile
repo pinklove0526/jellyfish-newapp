@@ -1,4 +1,4 @@
-# Built by CI and by Render. linux/amd64 only (Cloudflare Containers require it).
+# Built by CI and by Render, for linux/amd64.
 
 # --- Build: Microsoft Build of OpenJDK 17 + Maven (same toolchain as CI) ---
 FROM --platform=linux/amd64 mcr.microsoft.com/openjdk/jdk:17-ubuntu AS build
