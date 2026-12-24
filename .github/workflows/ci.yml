@@ -1,0 +1,340 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, staging]
+  pull_request:
+    branches: [main, develop, staging]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Build inside Microsoft's Build of OpenJDK 17. The image ships the JDK
+    # but not Maven, so Maven is installed below.
+    container: mcr.microsoft.com/openjdk/jdk:17-ubuntu
+    env:
+      MAVEN_VERSION: 3.9.16
+      MAVEN_SHA512: 831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git
+          curl -fsSLo /tmp/maven.tar.gz "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+          echo "${MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum -c -
+          tar -xzf /tmp/maven.tar.gz -C /opt
+          echo "/opt/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-msopenjdk17-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-msopenjdk17-
+
+      - name: Show toolchain
+        run: |
+          grep PRETTY_NAME /etc/os-release
+          java -version
+          mvn -v
+
+      - name: Build with Maven
+        run: mvn -B verify -Dgit.sha=${{ github.sha }}
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: jellyfish-newapp
+          path: target/*.jar
+
+  container-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Built the way Render builds it: the SHA arrives as RENDER_GIT_COMMIT.
+      - name: Build image
+        run: docker build --build-arg RENDER_GIT_COMMIT=${{ github.sha }} -t jellyfish-newapp .
+
+      # Run with the limits of a Render free instance (512 MB, 0.1 CPU, no swap)
+      # and on a port taken from PORT, as Render does.
+      - name: Start container and wait for the app
+        run: |
+          docker run -d --name app -p 8080:10000 -e PORT=10000 \
+            --memory 512m --memory-swap 512m --cpus 0.1 jellyfish-newapp
+          start=$(date +%s)
+          until curl -fsS -o /dev/null http://localhost:8080/; do
+            if [ $(( $(date +%s) - start )) -ge 180 ]; then
+              docker logs app
+              echo "::error::App did not answer on port 10000 within 180s"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "::notice title=Container startup::Answered on port 10000 after $(( $(date +%s) - start ))s at 512 MB / 0.1 CPU"
+
+      - name: Check page and static files
+        run: |
+          curl -fsS http://localhost:8080/ | grep -q '<h1>Start</h1>'
+          curl -fsS -o /dev/null http://localhost:8080/css/w3.css
+          curl -fsS -o /dev/null http://localhost:8080/css/w3-colors-win8.css
+          curl -fsS -o /dev/null http://localhost:8080/js/main.js
+          curl -fsS -o /dev/null http://localhost:8080/tiles/clock/v1/index.js
+          manifest=$(curl -fsS http://localhost:8080/api/manifest)
+          echo "$manifest" | grep -q '"id":"clock"'
+          echo "$manifest" | grep -q "\"gitSha\":\"${GITHUB_SHA}\""
+          ver=$(docker exec app /usr/jdk/bin/java -version 2>&1 | grep -m1 'Runtime Environment' || true)
+          user=$(docker inspect -f '{{.Config.User}}' jellyfish-newapp)
+          size=$(docker image inspect -f '{{.Size}}' jellyfish-newapp | awk '{printf "%.0fMB", $1/1000000}')
+          echo "::notice title=Container image::$ver | user $user | $size"
+          test "$(docker inspect -f '{{.State.OOMKilled}}' app)" = false
+
+      - name: Container logs
+        if: always()
+        run: docker logs app || true
+
+  # SBOM, open-source notice and security/license risk report with SK Telecom's
+  # BomLens (https://github.com/sktelecom/bomlens). The script and the scanner
+  # image are pinned to the same release.
+  sbom:
+    runs-on: ubuntu-latest
+    env:
+      BOMLENS_VERSION: 1.14.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install BomLens
+        run: |
+          git clone --depth 1 --branch "v${BOMLENS_VERSION}" https://github.com/sktelecom/bomlens.git /tmp/bomlens
+          echo "SBOM_SCANNER_IMAGE=ghcr.io/sktelecom/bomlens:${BOMLENS_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Pull scanner image
+        run: docker pull "$SBOM_SCANNER_IMAGE"
+
+      # Vulnerabilities are report-only (see the security and risk reports).
+      # Exits 4 on a known malicious package, and 5 if that cannot be judged.
+      - name: Scan
+        run: |
+          /tmp/bomlens/scripts/scan-sbom.sh \
+            --project "${{ github.event.repository.name }}" \
+            --version "${{ github.sha }}" \
+            --all --generate-only \
+            --fail-on malicious-package
+
+      - name: Upload SBOM and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: |
+            */*_bom.json
+            */*_bom.spdx.json
+            */*_NOTICE.*
+            */*_security.*
+            */*_risk-report.*
+          if-no-files-found: warn
+
+  # The deploy scripts gate both sites, so test them against local stubs.
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Self-test the post-deploy smoke test
+        run: .github/scripts/smoke-test.test.sh
+
+      - name: Self-test the Render deploy trigger
+        run: .github/scripts/render-deploy.test.sh
+
+      - name: Self-test the branch-to-environment mapping
+        run: .github/scripts/render-target.test.sh
+
+  # Drives the jar built by the build job in a real browser (Playwright,
+  # Chromium only): every tile, the failure paths, the diagnostics tiles and the
+  # mobile layout. The tests live in e2e/, with their own package.json.
+  e2e:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the jar from the build job
+        uses: actions/download-artifact@v4
+        with:
+          name: jellyfish-newapp
+          path: app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Install test dependencies
+        working-directory: e2e
+        run: npm ci --no-audit --no-fund
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
+
+      # The browser download is cached; its system libraries are not.
+      - name: Install Chromium
+        working-directory: e2e
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright install-deps chromium
+          else
+            npx playwright install --with-deps chromium
+          fi
+
+      # The second and third instance have one tile each switched to v2 (weather,
+      # server), the way it is done on Render: with one environment variable.
+      - name: Start the app, with and without a version override
+        run: |
+          java_bin="${JAVA_HOME_17_X64:-$JAVA_HOME}/bin/java"
+          "$java_bin" -version
+          jar="$(ls app/*.jar | head -1)"
+          nohup "$java_bin" -jar "$jar" --server.port=8080 > app.log 2>&1 &
+          echo $! > app.pid
+          MFE_VERSIONOVERRIDES_WEATHER=v2 nohup "$java_bin" -jar "$jar" --server.port=8081 > app-override.log 2>&1 &
+          echo $! >> app.pid
+          MFE_VERSIONOVERRIDES_SERVER=v2 nohup "$java_bin" -jar "$jar" --server.port=8082 > app-server-v2.log 2>&1 &
+          echo $! >> app.pid
+          start=$(date +%s)
+          for port in 8080 8081 8082; do
+            until curl -fsS -o /dev/null "http://localhost:$port/api/manifest"; do
+              if [ $(( $(date +%s) - start )) -ge 60 ]; then
+                cat app.log app-override.log app-server-v2.log
+                echo "::error::/api/manifest did not respond on port $port within 60s"
+                exit 1
+              fi
+              sleep 1
+            done
+          done
+          grep "Tile 'weather' is overridden: active version 'v2'" app-override.log
+          grep "Tile 'server' is overridden: active version 'v2'" app-server-v2.log
+
+      - name: Run Playwright tests
+        working-directory: e2e
+        env:
+          BASE_URL: http://localhost:8080
+          OVERRIDE_BASE_URL: http://localhost:8081
+          SERVER_V2_BASE_URL: http://localhost:8082
+          E2E_EXPECTED_SHA: ${{ github.sha }}
+        run: npx playwright test
+
+      - name: Stop the apps
+        if: always()
+        run: xargs kill < app.pid 2>/dev/null || true
+
+      - name: Upload report, traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+            app.log
+            app-override.log
+            app-server-v2.log
+          if-no-files-found: warn
+
+  # Picks the GitHub Environment for the deploy below: staging -> render
+  # (production), develop -> render-dev. This job has no environment itself, so
+  # the only Render settings it can see are repository- or organization-level
+  # ones, which an environment without its own would silently fall back to.
+  render-target:
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+      repo_level_settings: ${{ steps.target.outputs.repo_level_settings }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick the environment
+        id: target
+        env:
+          REPO_LEVEL_SETTINGS: ${{ secrets.RENDER_DEPLOY_HOOK_URL != '' || vars.RENDER_SERVICE_URL != '' }}
+        run: |
+          environment="$(.github/scripts/render-target.sh environment)" || { echo "$environment"; exit 1; }
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
+          echo "repo_level_settings=$REPO_LEVEL_SETTINGS" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_REF deploys to '$environment'"
+
+  # Asks Render to build and deploy exactly the commit that was just tested, then
+  # waits until the public site reports it (see the README). The same job serves
+  # production and dev; only the environment, and so the secret and the variable,
+  # differ. Both Render services must have Auto-Deploy off, or they would deploy
+  # without waiting for these checks.
+  render-deploy:
+    needs: [build, container-image, sbom, scripts, e2e, render-target]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ${{ needs.render-target.outputs.environment }}
+      url: ${{ vars.RENDER_SERVICE_URL }}
+    # One deploy at a time per environment. A job that has started is never
+    # cancelled.
+    concurrency:
+      group: render-deploy-${{ needs.render-target.outputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # Fails production, but only skips dev, if the settings are missing.
+      - name: Check the Render settings are configured
+        id: settings
+        env:
+          DEPLOY_ENVIRONMENT: ${{ needs.render-target.outputs.environment }}
+          REPO_LEVEL_SETTINGS: ${{ needs.render-target.outputs.repo_level_settings }}
+          HOOK_IS_SET: ${{ secrets.RENDER_DEPLOY_HOOK_URL != '' }}
+          RENDER_SERVICE_URL: ${{ vars.RENDER_SERVICE_URL }}
+        run: .github/scripts/render-target.sh settings
+
+      # The hook URL is a credential: the script never prints it.
+      - name: Trigger the Render deploy
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          DEPLOY_SHA: ${{ github.sha }}
+        run: .github/scripts/render-deploy.sh
+
+      # Covers the Render build and a free instance's cold start. Until the new
+      # instance is healthy, Render keeps serving the previous commit.
+      - name: Smoke test the deployment
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          BASE_URL: ${{ vars.RENDER_SERVICE_URL }}
+          EXPECTED_SHA: ${{ github.sha }}
+          SMOKE_DEADLINE_SECONDS: 900
+        run: .github/scripts/smoke-test.sh
+
+      - name: Summary
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ needs.render-target.outputs.environment }}
+          URL: ${{ vars.RENDER_SERVICE_URL }}
+        run: |
+          {
+            echo "### Deployed to Render ($DEPLOY_ENVIRONMENT, branch $GITHUB_REF_NAME)"
+            echo "- URL: $URL"
+            echo "- Commit: $GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"

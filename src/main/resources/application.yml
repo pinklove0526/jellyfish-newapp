@@ -1,0 +1,167 @@
+spring:
+  application:
+    name: jellyfish-newapp
+
+server:
+  # Hosts such as Render name the port to bind in PORT; 8080 everywhere else.
+  port: ${PORT:8080}
+
+# Manifest served at /api/manifest. The shell loads the active version of every
+# enabled tile as an ES module from its module-url. Order here is display order
+# within a group.
+#
+# default-version is active unless mfe.version-overrides.<tile id> names another
+# one of the versions. Set overrides per environment, not here: the variable for
+# the weather tile is MFE_VERSIONOVERRIDES_WEATHER=v2 (no underscore between
+# VERSION and OVERRIDES). See "Releasing and rolling back a tile" in the README.
+mfe:
+  tiles:
+    - id: clock
+      title: Clock
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/clock/v1/index.js
+      enabled: true
+      group: Overview
+      size: large
+      color: cyan
+    - id: mail
+      title: Mail
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/mail/v1/index.js
+      enabled: true
+      group: Overview
+      size: small
+      color: magenta
+    - id: calendar
+      title: Calendar
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/calendar/v1/index.js
+      enabled: true
+      group: Overview
+      size: small
+      color: lime
+    - id: server
+      title: Server status
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/server/v1/index.js
+        v2:
+          version: 2.0.0
+          module-url: /tiles/server/v2/index.js
+      enabled: true
+      group: Overview
+      size: wide
+      color: amber
+    - id: photos
+      title: Photos
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/photos/v1/index.js
+      enabled: true
+      group: Apps
+      size: wide
+      color: cobalt
+    - id: tasks
+      title: Tasks
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/tasks/v1/index.js
+      enabled: true
+      group: Apps
+      size: small
+      color: emerald
+    - id: weather
+      title: Weather
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/weather/v1/index.js
+        v2:
+          version: 2.0.0
+          module-url: /tiles/weather/v2/index.js
+      enabled: true
+      group: Apps
+      size: small
+      color: orange
+    - id: music
+      title: Music
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/music/v1/index.js
+      enabled: true
+      group: Apps
+      size: wide
+      color: violet
+    - id: store
+      title: Store
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/store/v1/index.js
+      enabled: true
+      group: Apps
+      size: small
+      color: crimson
+    - id: settings
+      title: Settings
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/settings/v1/index.js
+      enabled: true
+      group: Apps
+      size: small
+      color: steel
+    - id: graph
+      title: Runtime graph
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/graph/v1/index.js
+      enabled: true
+      group: Diagnostics
+      size: large
+      color: teal
+    - id: deployed
+      title: Deployed apps
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/deployed/v1/index.js
+      enabled: true
+      group: Diagnostics
+      size: wide
+      color: indigo
+    - id: broken
+      title: Broken demo
+      default-version: v1
+      versions:
+        v1:
+          version: 1.0.0
+          module-url: /tiles/broken/v1/index.js
+      enabled: true
+      group: Diagnostics
+      size: small
+      color: red
