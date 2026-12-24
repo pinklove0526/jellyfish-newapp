@@ -1,5 +1,5 @@
-// Deployed apps: what the manifest says is deployed (each tile, its version and
-// module path) plus the build info the server reports (app version, git SHA,
+// Deployed apps: what is running (each tile, its version and module path, and
+// whether it is on fallback because its active version failed) plus the build info the server reports (app version, git SHA,
 // build time). Both come from the shell's "shell:runtime" snapshot.
 let root;
 let off;
@@ -46,6 +46,10 @@ function table(rows, head) {
     return t;
 }
 
+function statusText(tile) {
+    return tile.status + (tile.status === 'live' && tile.fallback ? ' (fallback, v' + tile.fallback.version + ' failed)' : '');
+}
+
 function buildDetail() {
     const wrap = document.createElement('div');
     const build = snapshot.build;
@@ -57,7 +61,7 @@ function buildDetail() {
         ]));
     }
     wrap.appendChild(table(
-        snapshot.tiles.map((tile) => [tile.title, 'v' + tile.version, tile.status, tile.moduleUrl]),
+        snapshot.tiles.map((tile) => [tile.title, 'v' + tile.version, statusText(tile), tile.moduleUrl]),
         ['Tile', 'Version', 'Status', 'Module']
     ));
     return wrap;
@@ -93,8 +97,10 @@ export function detail() {
         return { body: 'The manifest has not loaded.' };
     }
     const live = snapshot.tiles.filter((tile) => tile.status === 'live').length;
+    const fallback = snapshot.tiles.filter((tile) => tile.status === 'live' && tile.fallback).length;
     return {
-        body: live + ' of ' + snapshot.tiles.length + ' tiles are live.',
+        body: live + ' of ' + snapshot.tiles.length + ' tiles are live'
+            + (fallback > 0 ? ', ' + fallback + ' on fallback.' : '.'),
         node: buildDetail()
     };
 }

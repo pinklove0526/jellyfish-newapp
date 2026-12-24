@@ -24,18 +24,20 @@ vanilla JavaScript and [w3.css](https://www.w3schools.com/w3css/).
 | Concept | In this project | Status |
 |---|---|---|
 | **Shell** | `static/js/main.js`: fetches the manifest, renders a frame per enabled tile, loads each tile, and owns the detail panel and status bar | built |
-| **Manifest** | `GET /api/manifest` lists each tile's id, title, version, module URL and enabled flag (plus group, size and colour), read from `mfe.tiles` in `application.yml` and validated at startup | built |
+| **Manifest** | `GET /api/manifest` lists each tile's id, title, versions, active version, module URL and enabled flag (plus group, size and colour), read from `mfe.tiles` in `application.yml` and validated at startup | built |
 | **Independently loaded remotes** | Each tile is an ES module under `static/tiles/<id>/v1/`, loaded with dynamic `import()` and exposing `mount(el, ctx)` / `unmount()` (and an optional `detail()`) | built |
 | **Versioned paths** | Tiles are served from `/tiles/<id>/v1/...`; each tile shows its version, and the detail panel shows its module path | built |
+| **Independent release and rollback** | One environment variable switches one tile to another version; if that version fails to load, the shell falls back to the default (see [Releasing and rolling back a tile](#releasing-and-rolling-back-a-tile)) | built |
 | **Cross-tile messaging** | A tiny `CustomEvent` bus (`static/js/bus.js`, handed to tiles as `ctx.bus`); the Tasks tile publishes `tasks:changed` and the Calendar tile shows it | built |
-| **Fault isolation** | Each tile loads, renders its detail panel and runs its actions inside its own `try/catch`, and loading times out after 5 s. A tile that throws, hangs or 404s becomes an "unavailable" frame (the Broken demo tile always does) and the rest keep running | built |
-| **Runtime graph** | The Runtime graph tile draws shell → manifest → tiles with live/failed status, from the `shell:runtime` snapshot the shell publishes on the bus | built |
-| **Deployed apps** | The Deployed apps tile lists each tile's version, status and module path, plus the app version, git SHA and build time that `/api/manifest` reports | built |
+| **Fault isolation** | Each tile loads, renders its detail panel and runs its actions inside its own `try/catch`, and loading times out after 5 s. A tile that throws, hangs or 404s, with no other version to fall back to, becomes an "unavailable" frame (the Broken demo tile always does) and the rest keep running | built |
+| **Runtime graph** | The Runtime graph tile draws shell → manifest → tiles with live/failed/fallback status and the running version, from the `shell:runtime` snapshot the shell publishes on the bus | built |
+| **Deployed apps** | The Deployed apps tile lists each tile's running version, status (including fallback) and module path, plus the app version, git SHA and build time that `/api/manifest` reports | built |
 
 ## Writing a tile
 
 A tile is `static/tiles/<id>/v<major>/index.js` plus an entry in `mfe.tiles` in
-`application.yml`. The module exports:
+`application.yml`, which lists the tile's `versions` and its `default-version`.
+The module exports:
 
 ```js
 export function mount(el, ctx) {}   // render into el, start timers
@@ -49,6 +51,65 @@ export function detail() {}         // optional: { body, actions: [{ label, onCl
 cross-tile messages; name events `<tile-id>:<what-happened>`. `replay: true`
 delivers the last event to a tile that starts after the publisher.
 
+## Releasing and rolling back a tile
+
+Every version of a tile stays in the app, and the manifest says which one is
+active: the tile's `default-version`, unless an override names another. Weather
+has `v1` (default) and `v2` (adds a short simulated forecast).
+
+**Release a new version**
+
+1. Add `static/tiles/weather/v2/index.js`. Do not change `v1`.
+2. Add `v2` under the tile's `versions` in `application.yml` and leave
+   `default-version: v1`. Merge and deploy as usual. Nothing changes for users.
+3. Switch it on with an environment variable on the Render service, the dev site
+   first:
+
+   ```
+   MFE_VERSIONOVERRIDES_WEATHER=v2
+   ```
+
+   There is **no underscore between `VERSION` and `OVERRIDES`**. Spring Boot
+   drops the dash of `mfe.version-overrides`, and silently ignores
+   `MFE_VERSION_OVERRIDES_WEATHER`.
+4. In Render, choose **Save and deploy**. It restarts the app from the existing
+   build, so the git SHA stays the same.
+5. Check it: the log has `Tile 'weather' is overridden: active version 'v2'`, and
+   `/api/manifest` shows `"activeVersion":"v2"`. Pages that are already open keep
+   the old version until they are reloaded.
+
+**Roll back:** delete the variable (or set it to `v1`) and choose **Save and
+deploy** again. No code change, no build, and no other tile is touched.
+
+**Make it permanent:** change `default-version` to `v2` in `application.yml`,
+deploy, then delete the variable. A tile on its default version has nothing to
+fall back to.
+
+**When something is wrong**
+
+- *The override names an unknown tile or version:* the app starts, logs a `WARN`
+  with the valid names, and uses the default.
+- *The active version does not load* (404, longer than 5 s, no `mount()`, or
+  `mount()` throws): the shell cleans up and loads the default version in that
+  browser. The tile, the Runtime graph and Deployed apps say "fallback". If the
+  default fails too, the tile is "unavailable". This does not catch a version that
+  loads but misbehaves: roll that back.
+- *`MFE_VERSIONOVERRIDES` without a tile name* is not a valid map, and the app
+  does not start. Render then keeps the previous deploy running.
+- *A tile id with a dash* cannot be named in an environment variable (`MY_TILE`
+  becomes `my.tile`). No tile has one today.
+
+**Render and Auto-Deploy off:** Render's
+[documentation](https://render.com/docs/configure-environment-variables) says you
+choose when saving: "Save, rebuild, and deploy", "Save and deploy" (existing
+build) or "Save only" (applies at the next deploy). It does not mention
+Auto-Deploy there, so that this works the same with Auto-Deploy off is
+**unconfirmed**. Two related facts are documented: a plain *Restart* does
+[not pick up](https://render.com/docs/deploys#restarting-a-service) changed
+variables, and a changed *environment group* redeploys only services that have
+auto-deploy on. So set the variable on the service, not in a group. Which commit
+"Save, rebuild, and deploy" builds is not stated; avoid it here.
+
 ## Run locally
 
 Requires JDK 17 and Maven.
@@ -59,6 +120,8 @@ mvn spring-boot:run
 
 Then open <http://localhost:8080>. Run the build and tests with `mvn verify`.
 This is the same app that runs in production.
+
+To try another tile version: `MFE_VERSIONOVERRIDES_WEATHER=v2 mvn spring-boot:run`.
 
 ## Branch flow
 

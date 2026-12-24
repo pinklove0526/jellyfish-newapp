@@ -2,8 +2,8 @@ package com.jellyfish.newapp.controller;
 
 import java.util.List;
 
-import com.jellyfish.newapp.config.MfeProperties;
-import com.jellyfish.newapp.config.MfeProperties.Tile;
+import com.jellyfish.newapp.tile.ResolvedTile;
+import com.jellyfish.newapp.tile.TileVersionResolver;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.info.BuildProperties;
@@ -18,20 +18,23 @@ public class ManifestController {
 
     private static final String UNKNOWN = "unknown";
 
-    private final MfeProperties properties;
+    private final TileVersionResolver tileVersions;
     private final ObjectProvider<BuildProperties> buildProperties;
 
-    public ManifestController(MfeProperties properties, ObjectProvider<BuildProperties> buildProperties) {
-        this.properties = properties;
+    public ManifestController(TileVersionResolver tileVersions, ObjectProvider<BuildProperties> buildProperties) {
+        this.tileVersions = tileVersions;
         this.buildProperties = buildProperties;
     }
 
-    /** Which tiles exist, where their modules live and whether they are enabled, plus what is deployed. */
+    /**
+     * Which tiles exist, which version of each is active, where its module lives and
+     * whether it is enabled, plus what is deployed.
+     */
     @GetMapping("/api/manifest")
     public ResponseEntity<Manifest> manifest() {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noCache())
-                .body(new Manifest(build(), properties.tiles()));
+                .body(new Manifest(build(), tileVersions.tiles()));
     }
 
     private Build build() {
@@ -54,6 +57,6 @@ public class ManifestController {
     public record Build(String app, String version, String gitSha, String builtAt) {
     }
 
-    public record Manifest(Build build, List<Tile> tiles) {
+    public record Manifest(Build build, List<ResolvedTile> tiles) {
     }
 }
